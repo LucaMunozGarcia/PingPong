@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PIXEL PONG</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #0a0a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+            image-rendering: pixelated;
+        }
+        #wrap {
+            position: relative;
+            background: #111;
+            border: 6px solid #555;
+            box-shadow: 0 0 40px rgba(0,200,255,0.2), inset 0 0 60px rgba(0,0,0,0.8);
+        }
+        canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+
+        /* MENU OVERLAY */
+        #menu {
+            position: absolute; top: 0; left: 0;
+            width: 100%; height: 100%;
+            background: rgba(0,0,0,0.93);
+            display: flex; flex-direction: column;
+            justify-content: center; align-items: center;
+            z-index: 100;
+        }
+        #menu.hidden { display: none; }
+        #menu h1 {
+            font-size: 52px; color: #ff0; letter-spacing: 6px;
+            text-shadow: 4px 4px 0 #880, 0 0 20px #ff0;
+            margin-bottom: 5px;
+        }
+        #menu h2 { font-size: 18px; color: #0ff; margin-bottom: 30px; letter-spacing: 3px; }
+        #winText {
+            font-size: 30px; color: #0f0; margin-bottom: 15px;
+            display: none; animation: flashWin 0.3s infinite alternate;
+        }
+        @keyframes flashWin { from{color:#ff0;} to{color:#0f0;} }
+
+        .modeBtn {
+            width: 280px; padding: 16px; margin: 8px;
+            font-family: 'Courier New', monospace; font-size: 18px; font-weight: bold;
+            background: #222; color: #0f0; border: 4px solid #0f0;
+            cursor: pointer; letter-spacing: 2px;
+            transition: 0.1s;
+        }
+        .modeBtn:hover { background: #0f0; color: #000; transform: scale(1.05); }
+        .modeBtn.bot { color: #f80; border-color: #f80; }
+        .modeBtn.bot:hover { background: #f80; color: #000; }
+
+        .controls {
+            display: flex; gap: 30px; margin-top: 25px;
+        }
+        .ctrl-box {
+            background: #1a1a1a; border: 3px solid #444;
+            padding: 12px 20px; text-align: center;
+        }
+        .ctrl-box h3 { color: #0ff; font-size: 14px; margin-bottom: 6px; }
+        .ctrl-box p { color: #888; font-size: 12px; line-height: 1.8; }
+
+        .legend {
+            display: flex; flex-wrap: wrap; gap: 8px;
+            justify-content: center; margin-top: 18px; max-width: 400px;
+        }
+        .legend span {
+            font-size: 11px; color: #777; background: #1a1a1a;
+            border: 2px solid #333; padding: 3px 8px;
+        }
+        .dot { display: inline-block; width: 8px; height: 8px; margin-right: 3px; }
+    </style>
+</head>
+<body>
+<div id="wrap">
+    <canvas id="c"></canvas>
+    <div id="menu">
+        <h1>PIXEL PONG</h1>
+        <h2>RETRO EDITION</h2>
+        <div id="winText"></div>
+        <button class="modeBtn" onclick="startGame('pvp')">2 SPIELER</button>
+        <button class="modeBtn" onclick="startGame('easy')">VS BOT (LEICHT)</button>
+        <button class="modeBtn bot" onclick="startGame('medium')">VS BOT (MITTEL)</button>
+        <button class="modeBtn bot" onclick="startGame('hard')">VS BOT (SCHWER)</button>
+        <div class="controls">
+            <div class="ctrl-box">
+                <h3>SPIELER 1</h3>
+                <p>[W] HOCH<br>[S] RUNTER</p>
+            </div>
+            <div class="ctrl-box">
+                <h3>SPIELER 2</h3>
+                <p>[&uarr;] HOCH<br>[&darr;] RUNTER</p>
+            </div>
+        </div>
+        <div class="legend">
+            <span><i class="dot" style="background:#0f0"></i>GROSS</span>
+            <span><i class="dot" style="background:#f00"></i>SHRINK</span>
+            <span><i class="dot" style="background:#ff0"></i>SLOW</span>
+            <span><i class="dot" style="background:#f0f"></i>MULTI</span>
+            <span><i class="dot" style="background:#0ff"></i>MAGNET</span>
+            <span><i class="dot" style="background:#f80"></i>SPEED+</span>
+        </div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 700, H = 440;
+canvas.width = W; canvas.height = H;
+
+const PX = 4; // pixel block size
+const WIN_SCORE = 7;
+const BASE_SPEED = 4;
+const PADDLE_W = 12;
+const PADDLE_H_DEFAULT = 64;
+const PADDLE_SPEED = 5;
+
+let mode = 'pvp'; // pvp, easy, medium, hard
+let running = false;
+let keys = {};
+let frame = 0;
+
+// ── OBJECTS ──
+let p1, p2, balls, powerUps, particles;
+let hitCount, speedMult, puTimer;
+let frozen = 0; // countdown freeze after score
+
+function snap(v) { return Math.round(v / PX) * PX; }
+
+function makePaddle(x, color) {
+    return { x, y: H/2 - PADDLE_H_DEFAULT/2, w: PADDLE_W, h: PADDLE_H_DEFAULT, score: 0, color, magnet: false };
+}
+
+function makeBall(spd) {
+    const s = spd || BASE_SPEED * speedMult;
+    const a = (Math.random() - 0.5) * 1.2;
+    const d = Math.random() < 0.5 ? 1 : -1;
+    return { x: W/2, y: H/2, s: PX*2, dx: Math.cos(a)*s*d, dy: Math.sin(a)*s, color: '#fff', flash: 0 };
+}
+
+function init() {
+    p1 = makePaddle(16, '#0ff');
+    p2 = makePaddle(W - 16 - PADDLE_W, '#f0f');
+    hitCount = 0; speedMult = 1; puTimer = 0; frozen = 0;
+    balls = [makeBall()];
+    powerUps = []; particles = [];
+}
+
+function resetRound() {
+    hitCount = 0; speedMult = 1;
+    p1.h = PADDLE_H_DEFAULT; p2.h = PADDLE_H_DEFAULT;
+    p1.magnet = false; p2.magnet = false;
+    balls = [makeBall()];
+    frozen = 60; // short pause
+}
+
+// ── INPUT ──
+document.addEventListener('keydown', e => { keys[e.key] = true; if(['ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault(); });
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+function startGame(m) {
+    mode = m;
+    document.getElementById('menu').classList.add('hidden');
+    document.getElementById('winText').style.display = 'none';
+    init();
+    running = true;
+    loop();
+}
+
+function endGame(winner) {
+    running = false;
+    const wt = document.getElementById('winText');
+    wt.textContent = '>>> ' + winner + ' GEWINNT! <<<';
+    wt.style.display = 'block';
+    document.getElementById('menu').classList.remove('hidden');
+}
+
+// ── BOT AI ──
+function botAI() {
+    if (mode === 'pvp') return;
+
+    // find nearest ball coming toward bot
+    let target = null, minDist = Infinity;
+    for (const b of balls) {
+        if (b.dx > 0) { // coming toward p2
+            const d = W - b.x;
+            if (d < minDist) { minDist = d; target = b; }
+        }
+    }
+    if (!target) {
+        // no ball coming, track nearest ball
+        for (const b of balls) {
+            const d = Math.abs(b.x - p2.x);
+            if (d < minDist) { minDist = d; target = b; }
+        }
+    }
+    if (!target) return;
+
+    const center = p2.y + p2.h / 2;
+    let targetY = target.y + target.s / 2;
+
+    // predict where ball will be
+    if (target.dx > 0) {
+        const timeToReach = (p2.x - target.x) / target.dx;
+        targetY = target.y + target.dy * timeToReach;
+        // bounce prediction
+        while (targetY < 0 || targetY > H) {
+            if (targetY < 0) targetY = -targetY;
+            if (targetY > H) targetY = 2 * H - targetY;
+        }
+    }
+
+    // difficulty settings
+    let reaction, error, speed;
+    switch(mode) {
+        case 'easy':   reaction = 0.03; error = 40; speed = 3; break;
+        case 'medium': reaction = 0.07; error = 15; speed = 4.5; break;
+        case 'hard':   reaction = 0.12; error = 4;  speed = 5.5; break;
+    }
+
+    // add some error
+    const noise = (Math.sin(frame * 0.02) * error);
+    targetY += noise;
+
+    const diff = targetY - center;
+    if (Math.abs(diff) > 4) {
+        const move = Math.min(speed, Math.abs(diff) * reaction + 1) * Math.sign(diff);
+        p2.y = Math.max(0, Math.min(H - p2.h, p2.y + move));
+    }
+}
+
+// ── PARTICLES ──
+function spawnParticles(x, y, col, n) {
+    for (let i = 0; i < n; i++) {
+        particles.push({
+            x, y,
+            dx: (Math.random()-0.5)*8,
+            dy: (Math.random()-0.5)*8,
+            life: 1,
+            decay: 0.02 + Math.random()*0.04,
+            color: col,
+            sz: PX * (1 + Math.floor(Math.random()*2))
+        });
+    }
+}
+function updateParticles() {
+    for (let i = particles.length-1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.dx; p.y += p.dy;
+        p.dx *= 0.9; p.dy *= 0.9;
+        p.life -= p.decay;
+        if (p.life <= 0) particles.splice(i, 1);
+    }
+}
+
+// ── POWERUPS ──
+const PU_TYPES = [
+    { id: 'big',    color: '#0f0', name: 'BIG',   dur: 8000 },
+    { id: 'shrink', color: '#f00', name: 'SHR',   dur: 8000 },
+    { id: 'slow',   color: '#ff0', name: 'SLO',   dur: 5000 },
+    { id: 'multi',  color: '#f0f', name: 'MUL',   dur: 0 },
+    { id: 'magnet', color: '#0ff', name: 'MAG',   dur: 6000 },
+    { id: 'turbo',  color: '#f80', name: 'SPD',   dur: 0 }
+];
+
+function spawnPU() {
+    const t = PU_TYPES[Math.floor(Math.random()*PU_TYPES.length)];
+    powerUps.push({
+        x: 120 + Math.random()*(W-240),
+        y: 30 + Math.random()*(H-60),
+        sz: PX*5,
+        ...t,
+        phase: Math.random()*6,
+        born: frame
+    });
+}
+
+function applyPU(pu, player, other) {
+    spawnParticles(pu.x, pu.y, pu.color, 12);
+    switch(pu.id) {
+        case 'big':
+            player.h = Math.min(120, player.h + 28);
+            setTimeout(() => { player.h = Math.max(PADDLE_H_DEFAULT, player.h - 28); }, pu.dur);
+            break;
+        case 'shrink':
+            other.h = Math.max(28, other.h - 24);
+            setTimeout(() => { other.h = Math.min(PADDLE_H_DEFAULT, other.h + 24); }, pu.dur);
+            break;
+        case 'slow':
+            balls.forEach(b => { b.dx *= 0.5; b.dy *= 0.5; });
+            setTimeout(() => { balls.forEach(b => { b.dx *= 2; b.dy *= 2; }); }, pu.dur);
+            break;
+        case 'multi':
+            if (balls.length < 4) { const nb = makeBall(); nb.color = '#f0f'; balls.push(nb); }
+            break;
+        case 'magnet':
+            player.magnet = true;
+            setTimeout(() => { player.magnet = false; }, pu.dur);
+            break;
+        case 'turbo':
+            balls.forEach(b => { b.dx *= 1.5; b.dy *= 1.5; });
+            break;
+    }
+}
+
+// ── UPDATE ──
+function update() {
+    frame++;
+
+    if (frozen > 0) { frozen--; return; }
+
+    // Input P1
+    if (keys['w'] || keys['W']) p1.y = Math.max(0, p1.y - PADDLE_SPEED);
+    if (keys['s'] || keys['S']) p1.y = Math.min(H - p1.h, p1.y + PADDLE_SPEED);
+
+    // Input P2 (human or bot)
+    if (mode === 'pvp') {
+        if (keys['ArrowUp'])   p2.y = Math.max(0, p2.y - PADDLE_SPEED);
+        if (keys['ArrowDown']) p2.y = Math.min(H - p2.h, p2.y + PADDLE_SPEED);
+    } else {
+        botAI();
+    }
+
+    // Power-up spawn
+    puTimer++;
+    if (puTimer >= 300 && powerUps.length < 2) { spawnPU(); puTimer = 0; }
+
+    // Remove old powerups
+    for (let i = powerUps.length-1; i >= 0; i--) {
+        if (frame - powerUps[i].born > 600) { // ~10 sec
+            spawnParticles(powerUps[i].x, powerUps[i].y, powerUps[i].color, 5);
+            powerUps.splice(i, 1);
+        }
+    }
+
+    // Balls
+    for (let bi = balls.length-1; bi >= 0; bi--) {
+        const b = balls[bi];
+        b.flash++;
+
+        // magnet pull
+        if (p1.magnet && b.dx < 0) b.dy += ((p1.y + p1.h/2) - (b.y + b.s/2)) * 0.012;
+        if (p2.magnet && b.dx > 0) b.dy += ((p2.y + p2.h/2) - (b.y + b.s/2)) * 0.012;
+
+        b.x += b.dx;
+        b.y += b.dy;
+
+        // top/bottom
+        if (b.y <= 0) { b.y = 0; b.dy = Math.abs(b.dy); spawnParticles(b.x, 0, '#888', 3); }
+        if (b.y + b.s >= H) { b.y = H - b.s; b.dy = -Math.abs(b.dy); spawnParticles(b.x, H, '#888', 3); }
+
+        // paddle 1
+        if (b.dx < 0 && b.x <= p1.x + p1.w && b.x + b.s >= p1.x && b.y + b.s >= p1.y && b.y <= p1.y + p1.h) {
+            b.x = p1.x + p1.w;
+            hitCount++; speedMult = 1 + hitCount * 0.06;
+            const spd = BASE_SPEED * speedMult;
+            const rel = ((b.y + b.s/2) - (p1.y + p1.h/2)) / (p1.h/2);
+            const ang = rel * 1.1;
+            b.dx = Math.abs(Math.cos(ang) * spd);
+            b.dy = Math.sin(ang) * spd;
+            spawnParticles(b.x, b.y + b.s/2, p1.color, 8);
+        }
+
+        // paddle 2
+        if (b.dx > 0 && b.x + b.s >= p2.x && b.x <= p2.x + p2.w && b.y + b.s >= p2.y && b.y <= p2.y + p2.h) {
+            b.x = p2.x - b.s;
+            hitCount++; speedMult = 1 + hitCount * 0.06;
+            const spd = BASE_SPEED * speedMult;
+            const rel = ((b.y + b.s/2) - (p2.y + p2.h/2)) / (p2.h/2);
+            const ang = rel * 1.1;
+            b.dx = -Math.abs(Math.cos(ang) * spd);
+            b.dy = Math.sin(ang) * spd;
+            spawnParticles(b.x + b.s, b.y + b.s/2, p2.color, 8);
+        }
+
+        // powerup pickup
+        for (let pi = powerUps.length-1; pi >= 0; pi--) {
+            const pu = powerUps[pi];
+            const cx = b.x + b.s/2, cy = b.y + b.s/2;
+            if (cx > pu.x - pu.sz/2 && cx < pu.x + pu.sz/2 && cy > pu.y - pu.sz/2 && cy < pu.y + pu.sz/2) {
+                // last hitter gets it
+                if (b.dx > 0) applyPU(pu, p1, p2);
+                else applyPU(pu, p2, p1);
+                powerUps.splice(pi, 1);
+            }
+        }
+
+        // scoring
+        if (b.x + b.s < -10) {
+            p2.score++;
+            spawnParticles(10, b.y, '#f00', 15);
+            if (balls.length > 1) { balls.splice(bi, 1); }
+            else {
+                if (p2.score >= WIN_SCORE) { endGame(mode === 'pvp' ? 'SPIELER 2' : 'BOT'); return; }
+                resetRound(); return;
+            }
+        }
+        if (b.x > W + 10) {
+            p1.score++;
+            spawnParticles(W-10, b.y, '#0f0', 15);
+            if (balls.length > 1) { balls.splice(bi, 1); }
+            else {
+                if (p1.score >= WIN_SCORE) { endGame('SPIELER 1'); return; }
+                resetRound(); return;
+            }
+        }
+    }
+
+    updateParticles();
+}
+
+// ── DRAW ──
+function pxRect(x, y, w, h, col) {
+    ctx.fillStyle = col;
+    ctx.fillRect(snap(x), snap(y), snap(w), snap(h));
+}
+
+function draw() {
+    // BG
+    ctx.fillStyle = '#0a0a14';
+    ctx.fillRect(0, 0, W, H);
+
+    // subtle grid
+    ctx.fillStyle = 'rgba(255,255,255,0.015)';
+    for (let x = 0; x < W; x += PX*6) for (let y = 0; y < H; y += PX*6) ctx.fillRect(x, y, PX, PX);
+
+    // center line
+    for (let y = 0; y < H; y += PX*4) pxRect(W/2 - PX, y, PX*2, PX*2, '#282838');
+
+    // scores
+    ctx.font = 'bold 56px "Courier New"';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,255,255,0.12)';
+    ctx.fillText(p1.score, W * 0.25, 70);
+    ctx.fillStyle = 'rgba(255,0,255,0.12)';
+    ctx.fillText(p2.score, W * 0.75, 70);
+
+    // speed bar
+    const pct = Math.min((speedMult - 1) / 2, 1);
+    pxRect(W/2 - 80, H - 16, 160, 8, '#1a1a1a');
+    if (pct > 0) {
+        const r = Math.floor(255 * pct), g = Math.floor(255 * (1-pct));
+        pxRect(W/2 - 80, H - 16, 160 * pct, 8, `rgb(${r},${g},0)`);
+    }
+    ctx.fillStyle = '#555'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('SPEED ' + Math.round(speedMult*100) + '%', W/2, H - 20);
+
+    // ball count
+    if (balls.length > 1) {
+        ctx.fillStyle = '#f0f';
+        ctx.fillText('BALLS: ' + balls.length, W/2, 16);
+    }
+
+    // mode indicator
+    if (mode !== 'pvp') {
+        ctx.fillStyle = '#f80'; ctx.font = '10px monospace'; ctx.textAlign = 'right';
+        ctx.fillText('VS BOT [' + mode.toUpperCase() + ']', W - 10, 14);
+    }
+
+    // paddles
+    drawPaddle(p1);
+    drawPaddle(p2);
+
+    // powerups
+    powerUps.forEach(pu => {
+        pu.phase += 0.08;
+        const by = pu.y + Math.sin(pu.phase) * 5;
+        const halfSz = pu.sz / 2;
+
+        // glow
+        ctx.globalAlpha = 0.25 + Math.sin(pu.phase) * 0.15;
+        pxRect(pu.x - halfSz - 4, by - halfSz - 4, pu.sz + 8, pu.sz + 8, pu.color);
+        ctx.globalAlpha = 1;
+
+        // box
+        pxRect(pu.x - halfSz, by - halfSz, pu.sz, pu.sz, pu.color);
+        pxRect(pu.x - halfSz + PX, by - halfSz + PX, pu.sz - PX*2, pu.sz - PX*2, '#111');
+
+        // label
+        ctx.fillStyle = pu.color; ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center';
+        ctx.fillText(pu.name, pu.x, by + 4);
+
+        // blinking border
+        if (Math.floor(frame / 15) % 2 === 0) {
+            ctx.strokeStyle = pu.color; ctx.lineWidth = 2;
+            ctx.strokeRect(snap(pu.x - halfSz - 6), snap(by - halfSz - 6), snap(pu.sz + 12), snap(pu.sz + 12));
+        }
+    });
+
+    // balls
+    balls.forEach(b => {
+        // trail
+        const speed = Math.sqrt(b.dx*b.dx + b.dy*b.dy);
+        const trailLen = Math.min(6, Math.floor(speed));
+        for (let t = trailLen; t > 0; t--) {
+            ctx.globalAlpha = 0.08 * t;
+            const tx = b.x - b.dx * t * 1.2;
+            const ty = b.y - b.dy * t * 1.2;
+            pxRect(tx, ty, b.s, b.s, b.color === '#fff' ? '#888' : b.color);
+        }
+        ctx.globalAlpha = 1;
+
+        // ball body
+        const cols = ['#fff','#ff0','#0ff','#f0f','#0f0'];
+        const ci = Math.floor(b.flash / 8) % cols.length;
+        const ballCol = b.color === '#fff' ? cols[ci] : b.color;
+
+        pxRect(b.x + PX, b.y + PX, b.s, b.s, 'rgba(0,0,0,0.5)'); // shadow
+        pxRect(b.x, b.y, b.s, b.s, ballCol);
+        pxRect(b.x, b.y, PX, PX, '#fff'); // highlight
+    });
+
+    // particles
+    particles.forEach(p => {
+        ctx.globalAlpha = Math.max(0, p.life);
+        pxRect(p.x, p.y, p.sz, p.sz, p.color);
+    });
+    ctx.globalAlpha = 1;
+
+    // freeze countdown display
+    if (frozen > 0) {
+        ctx.fillStyle = '#ff0'; ctx.font = 'bold 28px monospace'; ctx.textAlign = 'center';
+        ctx.fillText('READY...', W/2, H/2);
+    }
+}
+
+function drawPaddle(p) {
+    // shadow
+    pxRect(p.x + PX, p.y + PX, p.w, p.h, 'rgba(0,0,0,0.4)');
+
+    // magnet border
+    if (p.magnet) {
+        if (Math.floor(frame / 8) % 2 === 0) {
+            pxRect(p.x - PX*2, p.y - PX*2, p.w + PX*4, p.h + PX*4, '#0ff');
+            pxRect(p.x - PX, p.y - PX, p.w + PX*2, p.h + PX*2, '#0a0a14');
+        }
+    }
+
+    // main body
+    pxRect(p.x, p.y, p.w, p.h, p.color);
+
+    // inner stripe highlight
+    pxRect(p.x + PX, p.y + PX, PX, p.h - PX*2, '#fff');
+
+    // edge markers
+    pxRect(p.x, p.y, p.w, PX, '#fff');
+    pxRect(p.x, p.y + p.h - PX, p.w, PX, '#888');
+}
+
+// ── LOOP ──
+function loop() {
+    if (!running) return;
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+// initial bg
+ctx.fillStyle = '#0a0a14';
+ctx.fillRect(0, 0, W, H);
+ctx.fillStyle = '#555'; ctx.font = '14px monospace'; ctx.textAlign = 'center';
+ctx.fillText('WAEHLE EINEN MODUS', W/2, H/2);
+</script>
+</body>
+</html>
